@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sheetcore"
+version = "0.1.0"
+description = "Faithful, language-neutral OOXML spreadsheet toolkit with WPS compatibility"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "save-soul" }]
+keywords = ["xlsx", "excel", "wps", "ooxml", "spreadsheet", "openpyxl"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Spreadsheet",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/save-soul/pysheetcore"
+Repository = "https://github.com/save-soul/pysheetcore"
+Issues = "https://github.com/save-soul/pysheetcore/issues"
+
+[tool.setuptools]
+packages = ["sheetcore"]
+
+[tool.setuptools.package-data]
+sheetcore = ["py.typed"]

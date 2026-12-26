@@ -1,0 +1,76 @@
+# pysheetcore
+
+Python 版 [`sheetcore`](https://pypi.org/project/sheetcore/)：保真编辑 `.xlsx` 的 OOXML 工具库，纯 Python 标准库实现，无需安装 Excel / WPS，也不依赖 `openpyxl` 运行。
+
+与 Go 版 [`save-soul/sheetcore`](https://github.com/save-soul/sheetcore) 同宗：以「XML 文本片段级编辑」替代整表重建，保留原有命名空间前缀、打印设置、条件格式、WPS 单元格内嵌图片（`mc:AlternateContent` / `x14:picture`）等扩展内容。本仓库为 Python 实现的独立源码仓库。
+
+## 安装
+
+```bash
+pip install sheetcore
+```
+
+## 快速开始
+
+```python
+import sheetcore as sc
+
+# 创建并写入
+b = sc.create_workbook()
+s = b.sheet("Sheet1")
+s.set_cell_value("A1", "hello")
+s.set_cell_numeric("B1", 42)
+s.set_cell_formula("C1", "SUM(A1:B1)")
+s.set_cell_style("A1", sc.Style(font=sc.FontStyle(bold=True),
+                                fill=sc.FillStyle(color="FFFFFF00")))
+b.save_as("demo.xlsx")
+
+# 原地保真编辑
+b = sc.open_workbook("demo.xlsx")
+s = b.sheet("Sheet1")
+s.insert_rows(2, 3)
+s.set_col_width(1, 22.5)
+s.merge_cells("D1:E2")
+s.add_comment("A1", "备注", "作者")
+b.save()
+```
+
+## 主要功能
+
+| 类别 | API |
+|---|---|
+| 工作簿 / 工作表 | `create_workbook`, `open_workbook`, `add_sheet`, `delete_sheet`, `rename_sheet`, `move_sheet`, `set_sheet_visible`, `get_sheet_visible`, `copy_sheet`, `merge_workbook` |
+| 单元格 | `set_cell_value`, `set_cell_str`, `set_cell_int`, `set_cell_numeric`, `set_cell_bool`, `set_cell_inline`, `set_cell_time`, `set_cell_formula`, `get_cell_value`, `get_cell_formula`, `get_cell_type`, `get_range`, `set_range`, `get_rows`, `get_sheet_data` |
+| 样式 | `set_cell_style`, `set_cell_style_range`, `get_cell_style`, `copy_style`, `new_named_style`, `set_named_style`, `get_named_styles`, `Style`, `FontStyle`, `FillStyle`, `BorderStyle`, `AlignmentStyle` |
+| 行列与布局 | `insert_rows`, `remove_rows`, `insert_cols`, `remove_cols`, `set_row_height`, `set_row_visible`, `set_col_width`, `set_col_width_range`, `get_col_width`, `set_col_visible`, `merge_cells`, `unmerge_cells`, `freeze_panes`, `auto_filter`, `move_range` |
+| 大纲与打印 | `group_rows`, `group_cols`, `collapse_rows`, `expand_rows`, `set_outline_summary`, `set_props`, `set_printer_settings`, `get_printer_settings` |
+| 扩展要素 | `add_picture`, `add_picture_from_bytes`, `add_cell_picture`, `get_pictures`, `extract_picture`, `add_chart`, `add_comment`, `add_hyperlink`, `add_data_validation_list`, `set_conditional_format`, `set_conditional_format_rules`, `add_table` |
+| 保护与属性 | `protect_with_password`, `unprotect`, `protect_workbook`, `unprotect_workbook`, `get_workbook_protection`, `excel_password_hash`, `set_doc_props`, `get_props`, `set_defined_name` |
+| 流式读写 | `stream_writer`, `new_stream_writer`, `StreamWriter`, `stream_rows`, `open_reader`, `StreamReader`, `time_cell` |
+
+同时提供 Go 风格 CamelCase 别名（`Open`, `SetCellValue`, `InsertRows`, `CopySheet`, ...），便于从 Go 版迁移。
+
+## 设计要点
+
+- **保真**：不经过 DOM 解析重写整表，未涉及的 XML 部件与属性原样保留；所有用户数据经 `safe_text` / `safe_attr` 清洗，非法 XML 控制字符自动剔除。
+- **公式平移**：插入/删除行列时平移单元格引用、公式、合并区域、打印区域与批注锚点，跳过字符串字面量，正确处理绝对引用 `$`。
+- **跨簿复制 / 合并**：语义合并样式表（font/fill/border/numFmt/xf/dxf 去重重映射），共享字符串转内联字符串，关联媒体/图表/批注部件按 `MEDIA_SHARED` 或 `MEDIA_INDEPENDENT` 策略复制，目标簿损坏时拒绝覆盖。
+- **零运行时依赖**：仅使用 Python 标准库，`openpyxl` 仅用于测试对照。
+
+## 测试
+
+```bash
+python -m unittest discover -s tests -p "test_*.py" -v
+```
+
+依赖 Go 仓库二进制夹具与 CLI 的对照测试会自动探测，也可用环境变量显式指定：
+
+```bash
+SHEETCORE_FIXTURES=/path/to/sheetcore/testfixtures \
+SHEETCORE_GO_CLI=/path/to/sheetcore.exe \
+python -m unittest discover -s tests -p "test_*.py" -v
+```
+
+## 许可证
+
+MIT
