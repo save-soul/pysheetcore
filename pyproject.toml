@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sheetcore"
-version = "0.1.0.post1"
+version = "0.1.1"
 description = "Faithful, language-neutral OOXML spreadsheet toolkit with WPS compatibility"
 readme = "README.md"
 requires-python = ">=3.9"

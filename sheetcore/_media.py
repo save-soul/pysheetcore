@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import struct
+import uuid
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -45,6 +46,9 @@ CT_COMMENTS = "application/vnd.openxmlformats-officedocument.spreadsheetml.comme
 CT_TABLE = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"
 CT_IMAGE_PNG = "image/png"
 CT_IMAGE_JPEG = "image/jpeg"
+NS_ETC = "http://www.wps.cn/officeDocument/2017/etCustomData"
+NS_CELLIMAGE_REL = "http://www.wps.cn/officeDocument/2020/cellImage"
+CT_CELLIMAGES = "application/vnd.wps-officedocument.cellimage+xml"
 
 
 @dataclass
@@ -310,9 +314,50 @@ def _rel_path(base_dir: str, target: str) -> str:
     return "/".join([".."] * (len(bd) - common) + tg[common:])
 
 
+def ensure_cellimage_parts(files: dict[str, bytes]) -> tuple[str, str]:
+    """Ensure workbook-level WPS cell-image parts and relationships exist."""
+    ci, rls = "xl/cellimages.xml", "xl/_rels/cellimages.xml.rels"
+    if ci not in files:
+        set_text(files, ci,
+                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 f'<etc:cellImages xmlns:xdr="{NS_XDR}" xmlns:r="{NS_REL_DOC}" '
+                 f'xmlns:a="{NS_A}" xmlns:etc="{NS_ETC}"></etc:cellImages>')
+        _add_override(files, ci, CT_CELLIMAGES)
+    if rls not in files:
+        set_text(files, rls,
+                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 f'<Relationships xmlns="{NS_REL_PKG}"></Relationships>')
+    wb_rls = "xl/_rels/workbook.xml.rels"
+    wb_rel_xml = text_of(files, wb_rls)
+    if NS_CELLIMAGE_REL not in wb_rel_xml:
+        rid = next_rid(wb_rel_xml)
+        entry = f'<Relationship Id="{rid}" Type="{NS_CELLIMAGE_REL}" Target="cellimages.xml"/>'
+        set_text(files, wb_rls,
+                 wb_rel_xml.replace("</Relationships>", entry + "</Relationships>", 1))
+    return ci, rls
+
+
+def cellimage_entries(cellimages_xml: str) -> list[dict[str, str]]:
+    """Parse <etc:cellImage> blocks into {id, rid, xml} dictionaries."""
+    out = []
+    for m in re.finditer(r"(?s)<etc:cellImage\b[^>]*>.*?</etc:cellImage>", cellimages_xml):
+        block = m.group(0)
+        cnv = re.search(r'<xdr:cNvPr\b[^>]*\bname="([^"]+)"', block)
+        blip = re.search(r'<a:blip\b[^>]*\br:embed="([^"]+)"', block)
+        if cnv and blip:
+            out.append({"id": cnv.group(1), "rid": blip.group(1), "xml": block})
+    return out
+
+
+def dispimg_ids_in_sheet(ws_xml: str) -> list[str]:
+    """Extract DISPIMG image IDs referenced by cells in a worksheet."""
+    return re.findall(r'DISPIMG\s*\(\s*&quot;([^&]+)&quot;', ws_xml, re.I) + \
+        re.findall(r'DISPIMG\s*\(\s*"([^"]+)"', ws_xml, re.I)
+
+
 def sheet_add_cell_picture(sheet: Sheet, cell: str, data: Optional[bytes] = None,
                            path: Optional[str] = None) -> None:
-    """Insert a WPS cell-embedded picture (mc:AlternateContent + x14:picture)."""
+    """Insert a WPS cell-embedded picture via _xlfn.DISPIMG + cellimages.xml."""
     parse_cell_ref(cell)
     if path is not None:
         with open(path, "rb") as f:
@@ -320,37 +365,47 @@ def sheet_add_cell_picture(sheet: Sheet, cell: str, data: Optional[bytes] = None
     if not data:
         raise SheetCoreError("图片数据为空")
     ext = _image_ext(data)
+    w_px, h_px = _image_size(data, ext)
+    cx, cy = max(1, int(w_px * EMUPerPixel)), max(1, int(h_px * EMUPerPixel))
     files = sheet.book.files
+
     media = _unique_part(files, "xl/media/image", ext)
     files[media] = data
     _add_override(files, media, CT_IMAGE_JPEG if ext == ".jpg" else "image/webp" if ext == ".webp" else CT_IMAGE_PNG)
-    rid = _add_rel(files, sheet.part, NS_IMAGE, _rel_path(sheet.part.rsplit("/", 1)[0], media))
-    ws = sheet.xml
-    for prefix, uri in (("mc", NS_MC), ("x14", NS_X14), ("xdr", NS_XDR), ("a", NS_A), ("r", NS_REL_DOC)):
-        ws = _ensure_ns(ws, prefix, uri)
-    block = (
-        "<mc:AlternateContent>"
-        '<mc:Choice Requires="x14">'
-        "<x14:picture><x14:pic>"
-        f'<x14:blip r:embed="{rid}"/><x14:bodyPr/>'
-        '<x14:clientData fPrintsWithSheet="1"/>'
-        "</x14:pic></x14:picture>"
-        "</mc:Choice>"
-        "<mc:Fallback><xdr:pic>"
-        '<xdr:nvPicPr><xdr:cNvPr id="1" name="Picture" descr="Cell Picture"/><xdr:cNvPicPr/></xdr:nvPicPr>'
+
+    ci, rls = ensure_cellimage_parts(files)
+    ci_xml = text_of(files, ci)
+    rls_xml = text_of(files, rls)
+    entries = cellimage_entries(ci_xml)
+    img_id = "ID_" + uuid.uuid4().hex.upper()
+    while any(e["id"] == img_id for e in entries):
+        img_id = "ID_" + uuid.uuid4().hex.upper()
+    rid = next_rid(rls_xml)
+    rel = (f'<Relationship Id="{rid}" Type="{NS_IMAGE}" '
+           f'Target="media/{media.rsplit("/", 1)[-1]}"/>')
+    set_text(files, rls, rls_xml.replace("</Relationships>", rel + "</Relationships>", 1))
+    pic_id = max([int(e["id"]) for e in re.findall(r'<xdr:cNvPr\b[^>]*\bid="(\d+)"', ci_xml)] or [0]) + 1
+    image_block = (
+        "<etc:cellImage><xdr:pic><xdr:nvPicPr>"
+        f'<xdr:cNvPr id="{pic_id}" name="{img_id}" descr="{img_id}"/><xdr:cNvPicPr/>'
+        "</xdr:nvPicPr>"
         f'<xdr:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
-        '<xdr:spPr><a:prstGeom prst="rect"/><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></xdr:spPr>'
-        "</xdr:pic></mc:Fallback>"
-        "</mc:AlternateContent>"
+        "<xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>"
+        f'<a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>'
+        "</xdr:pic></etc:cellImage>"
     )
-    i = ws.rfind("</sheetData>")
-    if i != -1:
-        at = i + len("</sheetData>")
-        d = ws.find("<drawing", at)
-        ws = ws[:at] + block + (ws[d:] if d != -1 else ws[at:])
-    else:
-        ws = _insert_before_worksheet_end(ws, block, ["<drawing", "</worksheet>"])
-    sheet.xml = ws
+    i = ci_xml.rfind("</etc:cellImages>")
+    set_text(files, ci, ci_xml[:i] + image_block + ci_xml[i:] if i != -1 else ci_xml + image_block)
+
+    from ._cell import replace_or_insert_cell
+    cell_xml = (
+        f'<c r="{safe_attr(cell)}" t="str">'
+        f'<f>_xlfn.DISPIMG(&quot;{img_id}&quot;,1)</f>'
+        f'<v>=DISPIMG(&quot;{img_id}&quot;,1)</v>'
+        "</c>"
+    )
+    sheet.xml = replace_or_insert_cell(sheet.xml, cell, cell_xml)
 
 
 def sheet_get_pictures(sheet: Sheet) -> list[PictureInfo]:
@@ -384,6 +439,23 @@ def sheet_get_pictures(sheet: Sheet) -> list[PictureInfo]:
                     from ._coords import col_num0_to_letters
                     cell = col_num0_to_letters(int(cm.group(1))) + str(int(rm.group(1)) + 1) if cm and rm else ""
                     out.append(PictureInfo(cell, em.group(1), "", media, os.path.splitext(media)[1]))
+    # WPS cell-embedded pictures: cell formula -> cellimages.xml -> cellimages.xml.rels -> media
+    ci_xml = text_of(files, "xl/cellimages.xml")
+    if ci_xml:
+        id_to_rid = {e["id"]: e["rid"] for e in cellimage_entries(ci_xml)}
+        ci_rels = {r["id"]: resolve_part("xl", r["target"])
+                   for r in rel_infos(text_of(files, "xl/_rels/cellimages.xml.rels"))}
+        seen = {(p.cell, p.media_path) for p in out}
+        for m in re.finditer(
+            r'(?s)<c\b[^>]*\br="([^"]+)"[^>]*>\s*<f[^>]*>\s*_xlfn\.DISPIMG\s*\(\s*&quot;([^&]+)&quot;',
+            ws, re.I,
+        ):
+            cell, img_id = m.group(1), m.group(2)
+            rid = id_to_rid.get(img_id)
+            media = ci_rels.get(rid) if rid else None
+            if media and (cell, media) not in seen:
+                out.append(PictureInfo(cell, rid or "", "", media, os.path.splitext(media)[1]))
+                seen.add((cell, media))
     return out
 
 
@@ -437,9 +509,20 @@ def sheet_add_comment(sheet: Sheet, cell: str, text: str, author: str = "") -> N
     existing = sheet_get_comments(sheet)
     existing = [c for c in existing if c.cell != cell]
     existing.append(Comment(cell, text, author))
-    cpath = _unique_part(files, "xl/comments", ".xml")
+    sheet_dir = sheet.part.rsplit("/", 1)[0]
+    srels = part_rls(sheet.part)
+    old_rels = text_of(files, srels)
+    old_cpath = ""
+    old_vml = ""
+    for r in rel_infos(old_rels):
+        if r["type"] == NS_COMMENTS:
+            old_cpath = resolve_part(sheet_dir, r["target"])
+        elif r["type"] == NS_VML:
+            old_vml = resolve_part(sheet_dir, r["target"])
+    cpath = old_cpath or _unique_part(files, "xl/comments", ".xml")
     items = "".join(
-        f'<comment ref="{safe_attr(c.cell)}" authorId="{i}"><text><t>{safe_text(c.text)}</t></text></comment>'
+        f'<comment ref="{safe_attr(c.cell)}" authorId="{i}" shapeId="{i}">'
+        f'<text><t>{safe_text(c.text)}</t></text></comment>'
         for i, c in enumerate(existing)
     )
     authors = "".join(f"<author>{safe_text(c.author)}</author>" for c in existing)
@@ -447,34 +530,37 @@ def sheet_add_comment(sheet: Sheet, cell: str, text: str, author: str = "") -> N
              '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
              f'<comments xmlns="{NS_MAIN}"><authors>{authors}</authors><commentList>{items}</commentList></comments>')
     _add_override(files, cpath, CT_COMMENTS)
-    # Remove old comment rel if any
-    srels = part_rls(sheet.part)
-    old = text_of(files, srels)
+    # Remove old comment rel if any, then re-add pointing to the same part
+    old = old_rels
     for r in rel_infos(old):
         if r["type"] in (NS_COMMENTS, NS_VML):
             old = old.replace(r["tag"], "", 1)
     set_text(files, srels, old)
-    rid = _add_rel(files, sheet.part, NS_COMMENTS, _rel_path(sheet.part.rsplit("/", 1)[0], cpath))
-    vml = _unique_part(files, "xl/drawings/vmlDrawing", ".vml")
-    from ._coords import col_num0_to_letters
-    shape = "".join(
-        f'<v:shape id="_x0000_s{i + 1026}" type="#_x0000_t202" style="position:absolute;visibility:hidden" fillcolor="#ffffe1">'
-        f'<v:textbox><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note">'
-        f'<x:MoveWithCells/><x:SizeWithCells/>'
-        f'<x:Anchor>{col0}, 0, {row0}, 0, {col0 + 1}, 0, {row0 + 1}, 0</x:Anchor>'
-        f"<x:AutoFill>False</x:AutoFill></x:ClientData></v:shape>"
-        for i, c in enumerate(existing)
-        for col0, row0 in [parse_cell_ref(c.cell)]
-    )
+    rid = _add_rel(files, sheet.part, NS_COMMENTS, _rel_path(sheet_dir, cpath))
+    vml = old_vml or _unique_part(files, "xl/drawings/vmlDrawing", ".vml")
+    shapes = []
+    for i, c in enumerate(existing):
+        col0, row0 = parse_cell_ref(c.cell)
+        shapes.append(
+            f'<v:shape id="_x0000_s{i + 1026}" type="#_x0000_t202" '
+            'style="position:absolute; margin-left:59.25pt;margin-top:1.5pt;width:144px;height:79px;'
+            'z-index:1;visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto">'
+            '<v:fill color2="#ffffe1"/><v:shadow color="black" obscured="t"/>'
+            '<v:path o:connecttype="none"/>'
+            '<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>'
+            '<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/>'
+            f"<x:AutoFill>False</x:AutoFill><x:Row>{row0}</x:Row><x:Column>{col0}</x:Column>"
+            "</x:ClientData></v:shape>"
+        )
     set_text(files, vml,
              '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" '
              'xmlns:x="urn:schemas-microsoft-com:office:excel">'
              f'<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>'
              '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe">'
              '<v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>'
-             f"<v:group id=\"_x0000_s1025\" style=\"position:absolute\">{shape}</v:group></xml>")
+             + "".join(shapes) + "</xml>")
     _add_override(files, vml, CT_VML)
-    vml_rid = _add_rel(files, sheet.part, NS_VML, _rel_path(sheet.part.rsplit("/", 1)[0], vml))
+    vml_rid = _add_rel(files, sheet.part, NS_VML, _rel_path(sheet_dir, vml))
     ws = re.sub(r"<legacyDrawing\b[^>]*/>", "", ws)
     ws = _insert_before_worksheet_end(ws, f'<legacyDrawing r:id="{vml_rid}"/>', ["<drawing", "</worksheet>"])
     ws = _ensure_ns(ws, "r", NS_REL_DOC)

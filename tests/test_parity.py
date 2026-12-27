@@ -185,8 +185,8 @@ class TestWpsRoundTrip(Base):
         s.add_picture_from_bytes(data, cell="D4")
         b.save()
         fm = assert_wellformed(self, self.p)
-        self.assertIn(b"<mc:AlternateContent>", fm["xl/worksheets/sheet1.xml"])
-        self.assertIn(b"<x14:picture>", fm["xl/worksheets/sheet1.xml"])
+        self.assertIn(b"_xlfn.DISPIMG", fm["xl/worksheets/sheet1.xml"])
+        self.assertIn(b"<etc:cellImage>", fm["xl/cellimages.xml"])
         # Round-trip again and check byte-stable sheet XML
         orig = fm["xl/worksheets/sheet1.xml"]
         b2 = sc.open_workbook(self.p)

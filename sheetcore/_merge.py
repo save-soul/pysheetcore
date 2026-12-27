@@ -381,6 +381,56 @@ def copy_sheet_in_book(book: Book, sheet_ref: object, new_name: str = "", opts: 
     return new_name
 
 
+def _copy_cellimages_for_sheet(src_files: dict[str, bytes], dst_files: dict[str, bytes],
+                               ws_xml: str, opts: CopyOptions) -> None:
+    """Migrate WPS DISPIMG cell-image entries referenced by a copied worksheet."""
+    from ._media import (
+        CT_IMAGE_JPEG, CT_IMAGE_PNG, NS_IMAGE,
+        _add_override, _unique_part, cellimage_entries, dispimg_ids_in_sheet,
+        ensure_cellimage_parts,
+    )
+
+    ids = dispimg_ids_in_sheet(ws_xml)
+    if not ids or "xl/cellimages.xml" not in src_files:
+        return
+    src_ci = text_of(src_files, "xl/cellimages.xml")
+    src_rels = {r["id"]: resolve_part("xl", r["target"])
+                for r in rel_infos(text_of(src_files, "xl/_rels/cellimages.xml.rels"))}
+    entries = {e["id"]: e for e in cellimage_entries(src_ci)}
+    ci, rls = ensure_cellimage_parts(dst_files)
+    dst_ci = text_of(dst_files, ci)
+    dst_rls = text_of(dst_files, rls)
+    have_ids = {e["id"] for e in cellimage_entries(dst_ci)}
+    for img_id in ids:
+        if img_id in have_ids or img_id not in entries:
+            continue
+        e = entries[img_id]
+        media_src = src_rels.get(e["rid"])
+        if not media_src or media_src not in src_files:
+            continue
+        media_dst = None
+        if opts.media == MEDIA_SHARED:
+            media_dst = next((p for p, b in dst_files.items()
+                              if p.startswith("xl/media/") and b == src_files[media_src]), None)
+        if media_dst is None:
+            ext = os.path.splitext(media_src)[1]
+            media_dst = _unique_part(dst_files, "xl/media/image", ext)
+            dst_files[media_dst] = src_files[media_src]
+            ctype = CT_IMAGE_JPEG if ext == ".jpg" else "image/webp" if ext == ".webp" else CT_IMAGE_PNG
+            _add_override(dst_files, media_dst, ctype)
+        new_rid = next_rid(dst_rls)
+        rel = f'<Relationship Id="{new_rid}" Type="{NS_IMAGE}" Target="media/{media_dst.rsplit("/", 1)[-1]}"/>'
+        dst_rls = dst_rls.replace("</Relationships>", rel + "</Relationships>", 1)
+        pic_id = max([int(x) for x in re.findall(r'<xdr:cNvPr\b[^>]*\bid="(\d+)"', dst_ci)] or [0]) + 1
+        block = re.sub(r'<xdr:cNvPr\b[^>]*\bid="\d+"', f'<xdr:cNvPr id="{pic_id}"', e["xml"], count=1)
+        block = block.replace(f'r:embed="{e["rid"]}"', f'r:embed="{new_rid}"', 1)
+        pos = dst_ci.rfind("</etc:cellImages>")
+        dst_ci = dst_ci[:pos] + block + dst_ci[pos:] if pos != -1 else dst_ci + block
+        have_ids.add(img_id)
+    set_text(dst_files, ci, dst_ci)
+    set_text(dst_files, rls, dst_rls)
+
+
 def copy_sheet_across_books(
     src: Book, dst: Book, sheet_ref: object, new_name: str = "", opts: Optional[CopyOptions] = None
 ) -> str:
@@ -411,6 +461,7 @@ def copy_sheet_across_books(
     new_part = f"xl/worksheets/sheet{n}.xml"
     set_text(dst.files, new_part, ws_xml)
     _copy_related_parts(src.files, dst.files, src_part, new_part, opts)
+    _copy_cellimages_for_sheet(src.files, dst.files, ws_xml, opts)
     tag = f'<sheet name="{safe_attr(new_name)}" sheetId="{sheet_id}" r:id="{rid}"/>'
     dst_wb = dst_wb.replace("</sheets>", tag + "</sheets>", 1)
     set_text(dst.files, "xl/workbook.xml", dst_wb)

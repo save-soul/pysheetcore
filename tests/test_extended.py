@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import sys
@@ -197,8 +198,8 @@ class TestMedia(ExtendedBase):
         s.add_cell_picture_from_bytes("D4", data)
         b.save()
         fm = assert_wellformed(self, self.p)
-        self.assertIn("<mc:AlternateContent>", fm["xl/worksheets/sheet1.xml"])
-        self.assertIn("<x14:picture>", fm["xl/worksheets/sheet1.xml"])
+        self.assertIn("_xlfn.DISPIMG", fm["xl/worksheets/sheet1.xml"])
+        self.assertIn("<etc:cellImage>", fm["xl/cellimages.xml"])
         pics = s.get_pictures()
         self.assertEqual(len(pics), 2)
         out = os.path.join(self.dir, "extracted.png")
@@ -361,6 +362,79 @@ class TestAliases(ExtendedBase):
         self.assertEqual(sc.ColumnNameToNumber("Z"), 26)
         self.assertEqual(sc.ColumnNumberToName(26), "Z")
         assert_wellformed(self, self.p)
+
+
+class TestWpsRenderingCompat(ExtendedBase):
+    """Regressions for WPS-visible comments and DISPIMG cell-embedded pictures."""
+
+    def test_comment_vml_and_text_compatible_with_wps(self):
+        b = sc.open_workbook(self.p)
+        s = b.sheet("Sheet1")
+        s.add_comment("A1", "由 sheetcore 生成", "demo")
+        s.add_comment("C3", "第二条批注", "demo")
+        b.save()
+        fm = assert_wellformed(self, self.p)
+        comments = fm["xl/comments1.xml"]
+        vml = fm["xl/drawings/vmlDrawing1.vml"]
+        self.assertIn('ref="A1" authorId="0" shapeId="0"', comments)
+        self.assertIn('ref="C3" authorId="1" shapeId="1"', comments)
+        self.assertIn("由 sheetcore 生成", comments)
+        self.assertIn("第二条批注", comments)
+        self.assertNotIn("<v:group", vml)
+        self.assertIn("width:144px;height:79px", vml)
+        self.assertIn("<x:Row>0</x:Row><x:Column>0</x:Column>", vml)
+        self.assertIn("<x:Row>2</x:Row><x:Column>2</x:Column>", vml)
+        self.assertEqual(len([n for n in fm if n.startswith("xl/comments")]), 1)
+        self.assertEqual(len([n for n in fm if "vmlDrawing" in n]), 1)
+        if openpyxl:
+            wb = openpyxl.load_workbook(self.p)
+            got = {c.coordinate: c.comment.text
+                   for row in wb["Sheet1"].iter_rows() for c in row if c.comment}
+            self.assertEqual(got, {"A1": "由 sheetcore 生成", "C3": "第二条批注"})
+
+    def test_cell_picture_same_and_cross_book_copy(self):
+        img = (
+            open(FIXTURE_PNG, "rb").read() if FIXTURE_PNG else
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            )
+        )
+        b = sc.create_workbook()
+        s = b.sheet("Sheet1")
+        s.add_cell_picture_from_bytes("B2", img)
+        copied = b.copy_sheet("Sheet1", "副本")
+        p = os.path.join(self.dir, "same.xlsx")
+        b.save_as(p)
+        fm = assert_wellformed(self, p)
+        self.assertIn("_xlfn.DISPIMG", fm["xl/worksheets/sheet1.xml"])
+        self.assertIn("_xlfn.DISPIMG", fm["xl/worksheets/sheet2.xml"])
+        self.assertIn("<etc:cellImage>", fm["xl/cellimages.xml"])
+        self.assertIn("http://www.wps.cn/officeDocument/2020/cellImage", fm["xl/_rels/workbook.xml.rels"])
+        for name in ("Sheet1", copied):
+            pics = sc.get_pictures(p, name)
+            self.assertEqual(len(pics), 1, name)
+            self.assertEqual(pics[0].cell, "B2")
+            out = os.path.join(self.dir, "same_" + name + ".png")
+            sc.extract_picture(p, name, pics[0].media_path, out)
+            with open(out, "rb") as f:
+                self.assertEqual(f.read(), img)
+
+        src = os.path.join(self.dir, "src.xlsx")
+        dst = os.path.join(self.dir, "dst.xlsx")
+        sc.create_workbook().save_as(src)
+        sc.create_workbook().save_as(dst)
+        bs = sc.open_workbook(src)
+        bs.sheet("Sheet1").add_cell_picture_from_bytes("B2", img)
+        bs.save()
+        sc.copy_sheet(src, dst, "Sheet1", "Copied")
+        fm2 = assert_wellformed(self, dst)
+        self.assertIn("<etc:cellImage>", fm2["xl/cellimages.xml"])
+        pics = sc.get_pictures(dst, "Copied")
+        self.assertEqual(len(pics), 1)
+        out2 = os.path.join(self.dir, "cross.png")
+        sc.extract_picture(dst, "Copied", pics[0].media_path, out2)
+        with open(out2, "rb") as f:
+            self.assertEqual(f.read(), img)
 
 
 if __name__ == "__main__":

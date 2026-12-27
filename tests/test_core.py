@@ -358,14 +358,16 @@ class TestFidelity(BaseCase):
         b.save()
         fm = assert_all_xml_wellformed(self, p)
         ws = fm["xl/worksheets/sheet1.xml"]
-        self.assertIn("<mc:AlternateContent>", ws)
-        self.assertIn("<x14:picture>", ws)
-        # Now edit a cell and ensure WPS extension survives untouched
+        self.assertIn("_xlfn.DISPIMG", ws)
+        self.assertIn("<etc:cellImage>", fm["xl/cellimages.xml"])
+        self.assertIn("application/vnd.wps-officedocument.cellimage+xml", fm["[Content_Types].xml"])
+        self.assertIn("http://www.wps.cn/officeDocument/2020/cellImage", fm["xl/_rels/workbook.xml.rels"])
+        # Now edit a cell and ensure WPS cell-image chain survives untouched
         sc.set_cell_value(p, "Sheet1", "B1", "after")
         fm2 = assert_all_xml_wellformed(self, p)
         ws2 = fm2["xl/worksheets/sheet1.xml"]
-        self.assertIn("<mc:AlternateContent>", ws2)
-        self.assertIn("<x14:picture>", ws2)
+        self.assertIn("_xlfn.DISPIMG", ws2)
+        self.assertEqual(fm2["xl/cellimages.xml"], fm["xl/cellimages.xml"])
         self.assertEqual(ws2.count("<sheetPr"), ws.count("<sheetPr"))
 
     def test_openpyxl_generated_real_file(self):
