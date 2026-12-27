@@ -15,7 +15,7 @@ from ._pkg import (
     set_text,
     text_of,
 )
-from ._xml import attr_of, safe_text, xml_unescape
+from ._xml import attr_of, safe_attr, safe_text, xml_unescape
 
 CT_SHARED_STRINGS = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
 SS_PATH = "xl/sharedStrings.xml"
@@ -185,7 +185,8 @@ def set_cell_contents(ws: str, ops: list[tuple[int, int, str]]) -> str:
     return ws[: sd.start()] + sd.group(1) + "".join(rows[r] for r in order) + sd.group(3) + ws[sd.end() :]
 
 
-def build_cell_xml(cell: str, t_attr: str, ct: CellType, value: str, result: str = "") -> str:
+def build_cell_xml(cell: str, t_attr: str, ct: CellType, value: str,
+                   result: str = "", array_ref: str = "") -> str:
     prefix = f'<c r="{cell}"{t_attr}'
     if ct in (CellType.STRING, CellType.BOOL, CellType.NUMERIC, CellType.DEFAULT):
         if value == "":
@@ -194,7 +195,9 @@ def build_cell_xml(cell: str, t_attr: str, ct: CellType, value: str, result: str
     if ct == CellType.INLINE:
         return prefix + f'><is><t xml:space="preserve">{safe_text(value)}</t></is></c>'
     if ct == CellType.FORMULA:
-        inner = f"<f>{safe_text(value)}</f>"
+        # 数组公式需 <f t="array" ref="区域">；普通公式为 <f>。
+        f_attr = f' t="array" ref="{safe_attr(array_ref)}"' if array_ref else ""
+        inner = f"<f{f_attr}>{safe_text(value)}</f>"
         if result:
             inner += f"<v>{safe_text(result)}</v>"
         return prefix + ">" + inner + "</c>"
@@ -249,6 +252,24 @@ def replace_or_insert_cell(ws: str, cell: str, new_xml: str) -> str:
     return insert_cell_into_row(ws, row0 + 1, new_xml)
 
 
+def formula_t_attr(result: str) -> str:
+    """公式结果缓存的类型：数值/布尔/空不加 t，文本结果才需要 t="str"。
+
+    早期版本无条件写 t="str"，导致 <v>3</v> 被 Excel 当字符串缓存。
+    与 Go 版 array_move.go:isTextFormulaResult 保持一致。
+    """
+    if result == "":
+        return ""
+    try:
+        float(result)
+        return ""
+    except ValueError:
+        pass
+    if result.upper() in ("TRUE", "FALSE"):
+        return ""
+    return ' t="str"'
+
+
 def set_cell_in_map(
     files: dict[str, bytes],
     part: str,
@@ -257,6 +278,7 @@ def set_cell_in_map(
     value: str,
     result: str = "",
     sst: Optional[SharedStrings] = None,
+    array_ref: str = "",
 ) -> None:
     ws = text_of(files, part)
     final_value = value
@@ -270,9 +292,9 @@ def set_cell_in_map(
     elif ct == CellType.BOOL:
         t_attr = ' t="b"'
     elif ct == CellType.FORMULA:
-        t_attr = ' t="str"'
+        t_attr = formula_t_attr(result)
         final_value = value.lstrip("=")
-    new_xml = build_cell_xml(cell, t_attr, ct, final_value, result)
+    new_xml = build_cell_xml(cell, t_attr, ct, final_value, result, array_ref)
     set_text(files, part, replace_or_insert_cell(ws, cell, new_xml))
 
 

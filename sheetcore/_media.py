@@ -25,7 +25,10 @@ from ._pkg import (
     set_text,
     text_of,
 )
-from ._styles import apply_style_to_styles_xml, extract_items, extract_block, upsert_block
+from ._styles import (
+    apply_style_to_styles_xml, build_border, build_fill, build_font,
+    extract_items, extract_block, upsert_block, validate_style_enums,
+)
 from ._xml import attr_of, safe_attr, safe_text, set_attr, set_xmlns
 
 EMUPerPixel = 9525
@@ -273,19 +276,35 @@ def sheet_add_picture(
     _add_override(files, media, ctype)
 
     ws = sheet.xml
-    dw = _unique_part(files, "xl/drawings/drawing", ".xml")
+    # 复用该工作表已有的 drawing 部件：早期版本每次都 _unique_part 新建
+    # drawingN.xml 并追加一条 drawing 关系，但 <drawing r:id> 只写入一次，
+    # 导致第二张图成为孤儿部件（Go 版 picture.go 已有正确的复用分支）。
     rel_dir = sheet.part.rsplit("/", 1)[0]
-    rid = _add_rel(files, sheet.part, NS_DRAWING, _rel_path(rel_dir, dw))
-    _add_override(files, dw, CT_DRAWING)
+    rels_xml = text_of(files, part_rls(sheet.part))
+    rid = ""
+    dw = ""
+    m = re.search(r'<drawing\b[^>]*\br:id="([^"]+)"', ws)
+    if m:
+        rid = m.group(1)
+    for r in rel_infos(rels_xml):
+        if r["type"] != NS_DRAWING:
+            continue
+        if rid and r["id"] != rid:
+            continue
+        cand = resolve_part(rel_dir, r["target"])
+        if cand in files:
+            dw, rid = cand, r["id"]
+            break
+    if not dw:
+        dw = _unique_part(files, "xl/drawings/drawing", ".xml")
+        rid = _add_rel(files, sheet.part, NS_DRAWING, _rel_path(rel_dir, dw))
+        _add_override(files, dw, CT_DRAWING)
+        set_text(files, dw,
+                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 f'<wsDr xmlns="{NS_XDR}" xmlns:a="{NS_A}" xmlns:r="{NS_REL_DOC}"></wsDr>')
     img_rid = _add_rel(files, dw, NS_IMAGE, _rel_path(dw.rsplit("/", 1)[0], media))
 
-    if dw in files:
-        dw_xml = text_of(files, dw)
-    else:
-        dw_xml = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            f'<wsDr xmlns="{NS_XDR}" xmlns:a="{NS_A}" xmlns:r="{NS_REL_DOC}"></wsDr>'
-        )
+    dw_xml = text_of(files, dw)
     pic_id = len(re.findall(r"<cNvPr\b", dw_xml)) + 1
     anchor = (
         "<oneCellAnchor>"
@@ -650,26 +669,37 @@ def sheet_get_data_validations(sheet: Sheet) -> list[DataValidation]:
 
 # ---------- Conditional formatting ----------
 
+def _build_dxf(style: Any) -> str:
+    """由 Style 构造 <dxf>（与 Go 版 sheet_extra.go:buildDXF 一致）。"""
+    out = "<dxf>"
+    if style.font is not None and not style.font.is_empty():
+        out += build_font(style.font)
+    if style.fill is not None and style.fill.color:
+        out += build_fill(style.fill)
+    if style.border is not None and not style.border.is_empty():
+        out += build_border(style.border)
+    return out + "</dxf>"
+
+
 def _ensure_dxf(files: dict[str, bytes], style: Any) -> int:
+    """把条件格式命中样式写入 dxfs，返回 dxfId。
+
+    早期版本通过「apply_style_to_styles_xml 是否新增 cellXfs」推断 dxf，
+    样式已存在时直接返回 0（指向错误/不存在的 dxf），且把 xf 的子元素
+    直接塞进 <dxf>。改为直接由 Style 构造 dxf 并复用已有条目。
+    """
     styles = text_of(files, "xl/styles.xml")
     if not styles:
         from ._pkg import default_styles_xml
         styles = default_styles_xml()
-    xfs = extract_items(extract_block(styles, "cellXfs"), "xf")
-    styles2, _ = apply_style_to_styles_xml(styles, style)
-    xfs2 = extract_items(extract_block(styles2, "cellXfs"), "xf")
-    if len(xfs2) == len(xfs):
-        return 0
-    # Build dxf from the newly created xf children
-    new_xf = xfs2[-1]
-    inner = new_xf[new_xf.find(">") + 1 : -len("</xf>")] if new_xf.endswith("</xf>") else ""
-    dxf = "<dxf>" + inner + "</dxf>"
-    dxfs = extract_items(extract_block(styles2, "dxfs"), "dxf")
+    validate_style_enums(style)
+    dxf = _build_dxf(style)
+    dxfs = extract_items(extract_block(styles, "dxfs"), "dxf")
     idx = next((i for i, d in enumerate(dxfs) if d == dxf), -1)
     if idx == -1:
         dxfs.append(dxf)
         idx = len(dxfs) - 1
-    styles2 = upsert_block(styles2, "dxfs", dxfs, "dxf")
+    styles2 = upsert_block(styles, "dxfs", dxfs, "dxf")
     set_text(files, "xl/styles.xml", styles2)
     return idx
 
@@ -754,8 +784,22 @@ def sheet_add_table(sheet: Sheet, ref: str, name: str) -> None:
              'showRowStripes="1" showColumnStripes="0"/></table>')
     _add_override(files, tpath, CT_TABLE)
     ws = sheet.xml
-    ws = _insert_before_worksheet_end(ws, f'<tableParts count="1"><tablePart r:id="{tid}"/></tableParts>',
-                                      ["<drawing", "<legacyDrawing", "</worksheet>"])
+    part = f'<tablePart r:id="{tid}"/>'
+    tp = re.search(r'(?s)<tableParts\b[^>]*?(?:/>|>(.*?)</tableParts>)', ws)
+    if tp:
+        # 复用已有 <tableParts>：追加一个 tablePart 并同步 count，
+        # 否则会产生多个 <tableParts> 块（Go 版 sheet_extra.go 已正确处理）。
+        inner = tp.group(1) or ""
+        count = len(re.findall(r"<tablePart\b", inner)) + 1
+        block = set_attr(tp.group(0), "count", str(count))
+        if block.endswith("/>"):
+            block = block[:-2] + ">" + part + "</tableParts>"
+        else:
+            block = block.replace("</tableParts>", part + "</tableParts>")
+        ws = ws[: tp.start()] + block + ws[tp.end() :]
+    else:
+        ws = _insert_before_worksheet_end(ws, f'<tableParts count="1">{part}</tableParts>',
+                                          ["<drawing", "<legacyDrawing", "</worksheet>"])
     ws = _ensure_ns(ws, "r", NS_REL_DOC)
     sheet.xml = ws
 
@@ -842,7 +886,10 @@ def sheet_set_printer_settings(sheet: Sheet, settings: PrinterSettings) -> None:
         if hf.odd_footer:
             hf_xml += f"<oddFooter>{safe_text(hf.odd_footer)}</oddFooter>"
         hf_xml += "</headerFooter>"
-    for tag in ("<pageSetup", "<pageMargins", "<headerFooter"):
+    # 必须先整块删除已有 <headerFooter>...</headerFooter>（含子节点），
+    # 否则只删开标签会留下孤儿 </headerFooter>，生成非法 XML。
+    ws = re.sub(r"(?s)<headerFooter\b[^>]*>.*?</headerFooter>|<headerFooter\b[^>]*/>", "", ws)
+    for tag in ("<pageSetup", "<pageMargins"):
         ws = re.sub(r"<" + tag[1:] + r"\b[^>]*/?>", "", ws)
     ws = _insert_before_worksheet_end(ws, margins + setup + hf_xml,
                                       ["<drawing", "<legacyDrawing", "<tableParts", "</worksheet>"])

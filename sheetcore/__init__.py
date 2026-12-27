@@ -51,7 +51,7 @@ __all__ = [
     "set_cell_value", "set_cell_str", "set_cell_int", "set_cell_numeric",
     "set_cell_bool", "set_cell_inline", "set_cell_time", "set_cell_default",
     "set_cell_formula", "set_cell_array_formula",
-    "get_range", "set_range", "get_sheet_data",
+    "get_range", "set_range", "get_sheet_data", "set_sheet_data",
     "set_cell_style", "set_cell_style_range",
     "insert_rows", "remove_rows", "insert_cols", "remove_cols",
     "merge_cells", "unmerge_cells", "get_merge_cells",
@@ -170,12 +170,18 @@ def add_cell_picture(path: str, sheet_ref: object, cell: str, pic_path: str) -> 
     _with_sheet_ex(path, sheet_ref, lambda s: s.add_cell_picture(cell, path=pic_path))
 
 
+def add_cell_picture_from_bytes(path: str, sheet_ref: object, cell: str, data: bytes) -> None:
+    """WPS 单元格内嵌图片（直接接收图片字节，对齐 Go 版 AddCellPictureFromBytes）。"""
+    _with_sheet_ex(path, sheet_ref, lambda s: s.add_cell_picture(cell, data=data))
+
+
 def get_pictures(path: str, sheet_ref: object):
     return Book.open(path).sheet(sheet_ref).get_pictures()
 
 
 def extract_picture(path: str, sheet_ref: object, target: str, output_path: str) -> None:
-    _with_sheet_ex(path, sheet_ref, lambda s: s.extract_picture(target, output_path))
+    """导出图片是只读操作，不应回写 xlsx。"""
+    Book.open(path).sheet(sheet_ref).extract_picture(target, output_path)
 
 
 def add_comment(path: str, sheet_ref: object, cell: str, text: str, author: str = "") -> None:
@@ -236,6 +242,11 @@ def protect_sheet_with_password(path: str, sheet_ref: object, plaintext: str) ->
     _with_sheet_ex(path, sheet_ref, lambda s: s.protect_with_password(plaintext))
 
 
+def unprotect_sheet(path: str, sheet_ref: object) -> None:
+    """撤销工作表保护（顶层入口，对齐 Sheet.unprotect）。"""
+    _with_sheet_ex(path, sheet_ref, lambda s: s.unprotect())
+
+
 def set_sheet_props(path: str, sheet_ref: object, props: SheetProps) -> None:
     _with_sheet_ex(path, sheet_ref, lambda s: s.set_props(props))
 
@@ -264,13 +275,14 @@ __all__ += [
     "Comment", "ConditionalFormatRule", "DataValidation", "HeaderFooter",
     "PageMargins", "PageSetup", "PictureInfo", "PictureOptions",
     "PrinterSettings", "SheetProps", "excel_password_hash",
-    "add_picture", "add_picture_from_bytes", "add_cell_picture", "get_pictures",
+    "add_picture", "add_picture_from_bytes", "add_cell_picture",
+    "add_cell_picture_from_bytes", "get_pictures",
     "extract_picture", "add_comment", "get_comment", "get_comments",
     "add_hyperlink", "get_hyperlinks", "add_data_validation",
     "add_data_validation_list", "get_data_validations", "set_conditional_format",
     "set_conditional_format_rules",
     "get_conditional_formats", "add_table", "protect_sheet",
-    "protect_sheet_with_password", "set_sheet_props", "set_printer_settings",
+    "protect_sheet_with_password", "unprotect_sheet", "set_sheet_props", "set_printer_settings",
     "get_printer_settings", "protect_workbook", "unprotect_workbook",
     "CHART_AREA", "CHART_BAR", "CHART_BAR_3D", "CHART_BUBBLE", "CHART_DOUGHNUT",
     "CHART_LINE", "CHART_LINE_3D", "CHART_PIE", "CHART_PIE_3D", "CHART_RADAR",
@@ -285,6 +297,7 @@ AddChart = add_chart
 AddPicture = add_picture
 AddPictureFromBytes = add_picture_from_bytes
 AddCellPicture = add_cell_picture
+AddCellPictureFromBytes = add_cell_picture_from_bytes
 GetPictures = get_pictures
 ExtractPicture = extract_picture
 AddComment = add_comment
@@ -301,6 +314,7 @@ GetConditionalFormats = get_conditional_formats
 AddTable = add_table
 ProtectSheet = protect_sheet
 ProtectSheetWithPassword = protect_sheet_with_password
+UnprotectSheet = unprotect_sheet
 ProtectWorkbook = protect_workbook
 UnprotectWorkbook = unprotect_workbook
 SetSheetProps = set_sheet_props

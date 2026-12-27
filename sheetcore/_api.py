@@ -121,8 +121,11 @@ def set_cell_formula(path: str, sheet_ref: object, cell: str, formula: str, resu
     _with_sheet(path, sheet_ref, lambda s: s.set_cell_formula(cell, formula, result))
 
 
-def set_cell_array_formula(path: str, sheet_ref: object, cell: str, formula: str, result: str = "") -> None:
-    _with_sheet(path, sheet_ref, lambda s: s.set_cell_array_formula(cell, formula, result))
+def set_cell_array_formula(path: str, sheet_ref: object, cell: str, formula: str,
+                           result: str = "", array_ref: Optional[str] = None) -> None:
+    """写入数组公式；array_ref 指定作用区域（默认 cell 自身）。"""
+    _with_sheet(path, sheet_ref,
+                lambda s: s.set_cell_array_formula(cell, formula, result, array_ref))
 
 
 def get_range(path: str, sheet_ref: object, ref: str) -> list[list[Any]]:
@@ -321,7 +324,19 @@ def get_rows(path: str, sheet_ref: object) -> list[list[str]]:
     return Book.open(path).sheet(sheet_ref).get_rows()
 
 
-SetSheetData = get_sheet_data
+def set_sheet_data(path: str, sheet_ref: object, rows) -> None:
+    """以 A1 为左上角整块写入二维数据（get_sheet_data 的写入端）。"""
+    data = [list(r) for r in rows]
+    if not data:
+        return
+    ncols = max((len(r) for r in data), default=0)
+    if ncols == 0:
+        return
+    ref = f"A1:{column_number_to_name(ncols)}{len(data)}"
+    _with_sheet(path, sheet_ref, lambda s: s.set_range(ref, data))
+
+
+SetSheetData = set_sheet_data
 
 
 def set_sheet_visible(path: str, name: str, state: str = "visible") -> None:

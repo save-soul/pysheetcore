@@ -248,8 +248,9 @@ class Sheet:
         return [[mapped.get((r, c)) for c in range(max_c + 1)] for r in range(max_r + 1)]
 
     # ---- Cell writing ----
-    def _write(self, ref: str, ct: CellType, value: str, result: str = "") -> None:
-        set_cell_in_map(self.book.files, self.part, ref, ct, value, result, self.sst)
+    def _write(self, ref: str, ct: CellType, value: str, result: str = "",
+               array_ref: str = "") -> None:
+        set_cell_in_map(self.book.files, self.part, ref, ct, value, result, self.sst, array_ref)
 
     def set_cell_value(self, ref: str, value: Any) -> None:
         if value is None:
@@ -293,11 +294,14 @@ class Sheet:
     def set_cell_formula(self, ref: str, formula: str, result: str = "") -> None:
         self._write(ref, CellType.FORMULA, formula.lstrip("="), result)
 
-    def set_cell_array_formula(self, ref: str, formula: str, result: str = "") -> None:
-        self.set_cell_formula(ref, formula, result)
-        ws = self.xml
-        ws = ws.replace(f'<c r="{ref}"', f'<c r="{ref}"', 1)
-        self.xml = ws
+    def set_cell_array_formula(self, ref: str, formula: str, result: str = "",
+                               array_ref: Optional[str] = None) -> None:
+        """写入数组公式（<f t="array" ref="...">）。
+
+        array_ref 为数组公式作用区域，默认取 ref 自身（单格数组公式）。
+        """
+        self._write(ref, CellType.FORMULA, formula.lstrip("="), result,
+                    array_ref or ref)
 
     def set_range(self, ref: str, rows: Iterable[Iterable[Any]]) -> None:
         rc = new_range_rect(ref)
@@ -322,15 +326,18 @@ class Sheet:
                     ct, val = CellType.STRING, str(self.sst.ensure(str(v)))
                 t_attr = {
                     CellType.BOOL: ' t="b"',
-                    CellType.FORMULA: ' t="str"',
+                    # 无缓存结果的公式不写 t="str"，且公式应落在 <f> 而非 <v>
+                    CellType.FORMULA: "",
                     CellType.STRING: ' t="s"',
                 }.get(ct, "")
-                ops.append((rc.top + r, rc.col + c, self._cell_xml(cell_ref, t_attr, val)))
+                ops.append((rc.top + r, rc.col + c, self._cell_xml(cell_ref, t_attr, val, ct)))
         self.xml = set_cell_contents(self.xml, ops)
 
     @staticmethod
-    def _cell_xml(cell_ref: str, t_attr: str, val: str) -> str:
+    def _cell_xml(cell_ref: str, t_attr: str, val: str, ct: CellType = CellType.STRING) -> str:
         from ._xml import safe_text
+        if ct == CellType.FORMULA:
+            return f'<c r="{cell_ref}" s="0"{t_attr}><f>{safe_text(val)}</f></c>'
         return f'<c r="{cell_ref}" s="0"{t_attr}><v>{safe_text(val)}</v></c>'
 
     def set_cell_style(self, ref: str, style: Style) -> int:
@@ -462,13 +469,16 @@ class Sheet:
         if not grouped:
             return []
         max_r = max(grouped)
-        return [
-            [
-                ("TRUE" if value else "FALSE") if isinstance(value, bool) else value
-                for _, value in sorted(grouped.get(r, []))
-            ]
-            for r in range(0, max_r + 1)
-        ]
+        # 按全局最大列号占位：早期版本只取 sorted(...) 的值、丢弃列号，
+        # 中间空列被压缩，导致不同行的列错位（Go 版 extractRows 有 maxCol 占位）。
+        max_c = max((c for cells in grouped.values() for c, _ in cells), default=-1)
+        out: list[list[str]] = []
+        for r in range(0, max_r + 1):
+            row = [""] * (max_c + 1)
+            for c, value in grouped.get(r, []):
+                row[c] = ("TRUE" if value else "FALSE") if isinstance(value, bool) else value
+            out.append(row)
+        return out
 
     def copy_style(self, from_ref: str, to_ref: str) -> None:
         """Copy the style index of ``from_ref`` to ``to_ref`` on this sheet."""

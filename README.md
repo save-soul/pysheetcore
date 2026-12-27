@@ -39,13 +39,13 @@ b.save()
 
 | 类别 | API |
 |---|---|
-| 工作簿 / 工作表 | `create_workbook`, `open_workbook`, `add_sheet`, `delete_sheet`, `rename_sheet`, `move_sheet`, `set_sheet_visible`, `get_sheet_visible`, `copy_sheet`, `merge_workbook` |
-| 单元格 | `set_cell_value`, `set_cell_str`, `set_cell_int`, `set_cell_numeric`, `set_cell_bool`, `set_cell_inline`, `set_cell_time`, `set_cell_formula`, `get_cell_value`, `get_cell_formula`, `get_cell_type`, `get_range`, `set_range`, `get_rows`, `get_sheet_data` |
+| 工作簿 / 工作表 | `create_workbook`, `open_workbook`, `new_sheet`, `delete_sheet`, `rename_sheet`, `move_sheet`, `set_sheet_visible`, `get_sheet_visible`, `copy_sheet`, `merge_workbook` |
+| 单元格 | `set_cell_value`, `set_cell_str`, `set_cell_int`, `set_cell_numeric`, `set_cell_bool`, `set_cell_inline`, `set_cell_time`, `set_cell_formula`, `set_cell_array_formula`, `get_cell_value`, `get_cell_formula`, `get_cell_type`, `get_range`, `set_range`, `get_rows`, `get_sheet_data`, `set_sheet_data` |
 | 样式 | `set_cell_style`, `set_cell_style_range`, `get_cell_style`, `copy_style`, `new_named_style`, `set_named_style`, `get_named_styles`, `Style`, `FontStyle`, `FillStyle`, `BorderStyle`, `AlignmentStyle` |
 | 行列与布局 | `insert_rows`, `remove_rows`, `insert_cols`, `remove_cols`, `set_row_height`, `set_row_visible`, `set_col_width`, `set_col_width_range`, `get_col_width`, `set_col_visible`, `merge_cells`, `unmerge_cells`, `freeze_panes`, `auto_filter`, `move_range` |
-| 大纲与打印 | `group_rows`, `group_cols`, `collapse_rows`, `expand_rows`, `set_outline_summary`, `set_props`, `set_printer_settings`, `get_printer_settings` |
-| 扩展要素 | `add_picture`, `add_picture_from_bytes`, `add_cell_picture`, `get_pictures`, `extract_picture`, `add_chart`, `add_comment`, `add_hyperlink`, `add_data_validation_list`, `set_conditional_format`, `set_conditional_format_rules`, `add_table` |
-| 保护与属性 | `protect_with_password`, `unprotect`, `protect_workbook`, `unprotect_workbook`, `get_workbook_protection`, `excel_password_hash`, `set_doc_props`, `get_props`, `set_defined_name` |
+| 大纲与打印 | `group_rows`, `group_cols`, `collapse_rows`, `expand_rows`, `set_outline_summary`, `set_sheet_props`, `set_printer_settings`, `get_printer_settings` |
+| 扩展要素 | `add_picture`, `add_picture_from_bytes`, `add_cell_picture`, `add_cell_picture_from_bytes`, `get_pictures`, `extract_picture`, `add_chart`, `add_comment`, `add_hyperlink`, `add_data_validation_list`, `set_conditional_format`, `set_conditional_format_rules`, `add_table` |
+| 保护与属性 | `protect_sheet`, `protect_sheet_with_password`, `unprotect_sheet`, `protect_workbook`, `unprotect_workbook`, `get_workbook_protection`, `excel_password_hash`, `set_doc_props`, `get_props`, `set_defined_name` |
 | 流式读写 | `stream_writer`, `new_stream_writer`, `StreamWriter`, `stream_rows`, `open_reader`, `StreamReader`, `time_cell` |
 
 同时提供 Go 风格 CamelCase 别名（`Open`, `SetCellValue`, `InsertRows`, `CopySheet`, ...），便于从 Go 版迁移。

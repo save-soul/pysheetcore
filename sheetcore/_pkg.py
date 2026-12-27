@@ -346,21 +346,27 @@ def delete_sheet_in_map(files: dict[str, bytes], ref: object) -> None:
     files.pop(part_rls(part), None)
     ct = text_of(files, "[Content_Types].xml")
     set_text(files, "[Content_Types].xml", remove_override_in_content_types(ct, "/" + part))
-    # Remove defined names bound to the deleted sheet
+    # Remove defined names bound to the deleted sheet, and reindex the rest.
+    # localSheetId 是工作表在 workbook.xml 中的 0 基位置；删表后其后的
+    # 定义名必须整体左移一位，否则 Print_Area 等会挂到错误的表上
+    # （Go 版 TestDeleteSheetReindexesAllDefinedNames 覆盖此场景）。
+    deleted_idx = next((i for i, s in enumerate(infos) if s["name"] == name), -1)
     wb_xml = text_of(files, "xl/workbook.xml")
     if "<definedNames" in wb_xml:
-        def strip_dead(dn: re.Match[str]) -> str:
+        def rewrite_defined_name(dn: re.Match[str]) -> str:
             block = dn.group(0)
             local_match = re.search(r'\blocalSheetId="(\d+)"', block)
-            if local_match and int(local_match.group(1)) == next(
-                (i for i, s in enumerate(infos) if s["name"] == name), -1
-            ):
-                return ""
+            if local_match:
+                idx = int(local_match.group(1))
+                if idx == deleted_idx:
+                    return ""
+                if idx > deleted_idx:
+                    return block.replace(local_match.group(0), f'localSheetId="{idx - 1}"', 1)
             if f"'{name}'!" in block or f"{name}!" in block:
                 return ""
             return block
 
-        wb_xml = re.sub(r"(?s)<definedName\b[^>]*>.*?</definedName>", strip_dead, wb_xml)
+        wb_xml = re.sub(r"(?s)<definedName\b[^>]*>.*?</definedName>", rewrite_defined_name, wb_xml)
         set_text(files, "xl/workbook.xml", wb_xml)
 
 

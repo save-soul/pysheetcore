@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sheetcore"
-version = "0.1.1"
+version = "0.2.0"
 description = "Faithful, language-neutral OOXML spreadsheet toolkit with WPS compatibility"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -26,6 +26,9 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = []
+
+[project.scripts]
+sheetcore = "sheetcore.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/save-soul/pysheetcore"

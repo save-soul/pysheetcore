@@ -189,16 +189,76 @@ def shift_cell_col_refs(ws: str, pivot: int, delta: int, del_cols: Optional[tupl
 
 
 def shift_col_defs(ws: str, pivot: int, delta: int) -> str:
-    def repl(m: re.Match[str]) -> str:
-        lo, hi = int(m.group(2)), int(m.group(4))
-        if lo >= pivot:
-            lo += delta
-            hi += delta
-            if lo < 1:
-                return ""
-        return m.group(1) + str(lo) + m.group(3) + str(hi) + m.group(5)
+    """平移 <col min max> 列定义，正确处理跨界区间。
 
-    return _COL_DEF_RE.sub(repl, ws)
+    delta > 0：在 pivot 前插入 delta 列。
+      - hi < pivot 的定义不动；
+      - lo >= pivot 的定义整体右移；
+      - lo < pivot <= hi 的跨界定义需扩尾 hi += delta（早期版本漏此分支，
+        导致列宽定义不能覆盖新插入的列）。
+    delta < 0：删除 [pivot, pivot - delta - 1] 列。
+      - 与删除带相交的定义先切分、丢弃落在带内的部分；
+      - 右侧剩余段整体左移 -delta（早期版本把整个定义直接左移，
+        会与低列定义重叠，产生重复/非法的 <col>）。
+    """
+    if delta == 0:
+        return ws
+    del_lo, del_hi = (pivot, pivot - delta - 1) if delta < 0 else (0, -1)
+
+    def repl(m: re.Match[str]) -> str:
+        lo, hi = int(m.group(1)), int(m.group(2))
+        whole = m.group(0)
+
+        def make(a: int, b: int) -> str:
+            return set_attr(set_attr(whole, "min", str(a)), "max", str(b))
+
+        if delta > 0:
+            if hi < pivot:
+                return whole
+            if lo >= pivot:
+                lo += delta
+                hi += delta
+            else:
+                hi += delta
+            return make(lo, hi) if lo >= 1 else ""
+
+        # 删除：拆成「删除带左侧」与「删除带右侧（左移后）」两段
+        segs: list[tuple[int, int]] = []
+        if lo < del_lo:
+            segs.append((lo, min(hi, del_lo - 1)))
+        if hi > del_hi:
+            right = max(lo, del_hi + 1)
+            segs.append((right + delta, hi + delta))
+        return "".join(make(a, b) for a, b in segs if 1 <= a <= b)
+
+    return _merge_adjacent_col_defs(_COL_TAG_RE.sub(repl, ws))
+
+
+def _merge_adjacent_col_defs(ws: str) -> str:
+    """合并区间相邻且属性完全相同的 <col> 定义，避免切分后残留冗余碎片。"""
+    def norm(tag: str) -> str:
+        return remove_attr(remove_attr(tag, "min"), "max")
+
+    def merge_block(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        matches = list(_COL_TAG_RE.finditer(inner))
+        if len(matches) < 2:
+            return m.group(0)
+        out: list[str] = []
+        pending = matches[0].group(0)
+        pend_hi = int(matches[0].group(2))
+        for t in matches[1:]:
+            tag, lo, hi = t.group(0), int(t.group(1)), int(t.group(2))
+            if lo == pend_hi + 1 and norm(tag) == norm(pending):
+                pending = set_attr(pending, "max", str(hi))
+                pend_hi = hi
+            else:
+                out.append(pending)
+                pending, pend_hi = tag, hi
+        out.append(pending)
+        return m.group(0)[: m.start(1) - m.start(0)] + "".join(out) + m.group(0)[m.end(1) - m.start(0):]
+
+    return re.sub(r"(?s)<cols>(.*?)</cols>", merge_block, ws)
 
 
 def shift_col_breaks(ws: str, pivot: int, delta: int) -> str:
@@ -403,6 +463,9 @@ def _insert_col_def(ws: str, min_col: int, max_col: int, attrs: dict[str, str]) 
     for k, v in attrs.items():
         tag += f' {k}="{v}"'
     tag += "/>"
+    # 先切分与 [min_col, max_col] 重叠的已有定义，避免出现重叠/非法的
+    # <col> 区间（group_cols、set_col_visible 都经由此处）。
+    ws = _strip_col_def_range(ws, min_col, max_col)
     if "<cols>" in ws:
         inner_start = ws.find("<cols>") + len("<cols>")
         end = ws.find("</cols>")
@@ -451,14 +514,34 @@ def set_col_width(ws: str, col: int, width: float) -> str:
 
 
 def set_col_visible(ws: str, col: int, visible: bool) -> str:
-    ws = _strip_col_def(ws, col)
-    if not visible:
-        return _insert_col_def(ws, col, col, {"width": "9.140625", "customWidth": "1", "hidden": "1"})
+    """只增删 hidden 属性，保留原有列宽/大纲级别等属性。
+
+    早期版本先 _strip_col_def 删掉整段定义、隐藏时写入固定 width=9.140625，
+    再次显示时定义已被删光，导致原列宽彻底丢失。
+    """
+    target = ""
     for m in _COL_TAG_RE.finditer(ws):
         if int(m.group(1)) <= col <= int(m.group(2)):
-            tag = remove_attr(m.group(0), "hidden")
-            return ws[: m.start()] + tag + ws[m.end() :]
-    return ws
+            target = m.group(0)
+            break
+    if not target:
+        if visible:
+            return ws
+        return _insert_col_def(ws, col, col, {"hidden": "1"})
+
+    tag = set_attr(set_attr(target, "min", str(col)), "max", str(col))
+    tag = remove_attr(tag, "hidden") if visible else set_attr(tag, "hidden", "1")
+    ws = _strip_col_def_range(ws, col, col)
+    if "<cols>" not in ws:
+        return _insert_col_def(ws, col, col, {}).replace(
+            f'<col min="{col}" max="{col}"/>', tag)
+    inner_start = ws.find("<cols>") + len("<cols>")
+    end = ws.find("</cols>")
+    inner = ws[inner_start:end]
+    defs = [(int(m.group(1)), int(m.group(2)), m.group(0)) for m in _COL_TAG_RE.finditer(inner)]
+    defs.append((col, col, tag))
+    defs.sort(key=lambda x: x[0])
+    return ws[:inner_start] + "".join(d[2] for d in defs) + ws[end:]
 
 
 def get_col_width(ws: str, col: int) -> float:

@@ -60,6 +60,7 @@ class ChartSeries:
     name_ref: str = ""
     categories: str = ""
     values: str = ""
+    bubble_size: str = ""  # 仅气泡图：<c:bubbleSize> 引用
 
 
 @dataclass
@@ -136,6 +137,10 @@ def _build_chart_xml(opts: ChartOptions) -> str:
         out.append(f'<c:grouping val="{safe_attr(opts.grouping)}"/>')
     if opts.type in (CHART_SCATTER, CHART_BUBBLE):
         out.append('<c:varyColors val="0"/>')
+    if opts.type == CHART_SCATTER:
+        out.append('<c:scatterStyle val="lineMarker"/>')
+    if opts.type == CHART_BUBBLE:
+        out.append('<c:bubbleScale val="100"/>')
     for i, se in enumerate(opts.series):
         out.append("<c:ser>")
         out.append(f'<c:idx val="{i}"/><c:order val="{i}"/>')
@@ -143,9 +148,19 @@ def _build_chart_xml(opts: ChartOptions) -> str:
             out.append(f"<c:tx><c:strRef><c:f>{safe_text(se.name_ref)}</c:f></c:strRef></c:tx>")
         elif se.name:
             out.append(f"<c:tx><c:v>{safe_text(se.name)}</c:v></c:tx>")
-        if se.categories:
-            out.append(f"<c:cat><c:strRef><c:f>{safe_text(se.categories)}</c:f></c:strRef></c:cat>")
-        out.append(f"<c:val><c:numRef><c:f>{safe_text(se.values)}</c:f></c:numRef></c:val>")
+        if opts.type in (CHART_SCATTER, CHART_BUBBLE):
+            # 散点/气泡图必须用 xVal/yVal（CT_NumDataSource），
+            # 用分类图的 cat/val 会导致 Excel 判定图表无效。
+            if se.categories:
+                out.append(f"<c:xVal><c:numRef><c:f>{safe_text(se.categories)}</c:f></c:numRef></c:xVal>")
+            if se.values:
+                out.append(f"<c:yVal><c:numRef><c:f>{safe_text(se.values)}</c:f></c:numRef></c:yVal>")
+            if opts.type == CHART_BUBBLE and se.bubble_size:
+                out.append(f"<c:bubbleSize><c:numRef><c:f>{safe_text(se.bubble_size)}</c:f></c:numRef></c:bubbleSize>")
+        else:
+            if se.categories:
+                out.append(f"<c:cat><c:strRef><c:f>{safe_text(se.categories)}</c:f></c:strRef></c:cat>")
+            out.append(f"<c:val><c:numRef><c:f>{safe_text(se.values)}</c:f></c:numRef></c:val>")
         out.append("</c:ser>")
     out.append(f"</c:{opts.type}></c:plotArea>")
     out.append('<c:plotVisOnly val="1"/></c:chart></c:chartSpace>')
