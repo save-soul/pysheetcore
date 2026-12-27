@@ -2,7 +2,7 @@
 
 Python 版 [`sheetcore`](https://pypi.org/project/sheetcore/)：保真编辑 `.xlsx` 的 OOXML 工具库，纯 Python 标准库实现，无需安装 Excel / WPS，也不依赖 `openpyxl` 运行。
 
-与 Go 版 [`save-soul/sheetcore`](https://github.com/save-soul/sheetcore) 同宗：以「XML 文本片段级编辑」替代整表重建，保留原有命名空间前缀、打印设置、条件格式、WPS 单元格内嵌图片（`mc:AlternateContent` / `x14:picture`）等扩展内容。本仓库为 Python 实现的独立源码仓库。
+与 Go 版 [`save-soul/sheetcore`](https://github.com/save-soul/sheetcore) 同宗：以「XML 文本片段级编辑」替代整表重建，保留原有命名空间前缀、打印设置、条件格式、WPS 单元格内嵌图片（`_xlfn.DISPIMG` + `xl/cellimages.xml`）与 VML 批注等扩展内容。本仓库为 Python 实现的独立源码仓库。
 
 ## 安装
 
@@ -56,6 +56,13 @@ b.save()
 - **公式平移**：插入/删除行列时平移单元格引用、公式、合并区域、打印区域与批注锚点，跳过字符串字面量，正确处理绝对引用 `$`。
 - **跨簿复制 / 合并**：语义合并样式表（font/fill/border/numFmt/xf/dxf 去重重映射），共享字符串转内联字符串，关联媒体/图表/批注部件按 `MEDIA_SHARED` 或 `MEDIA_INDEPENDENT` 策略复制，目标簿损坏时拒绝覆盖。
 - **零运行时依赖**：仅使用 Python 标准库，`openpyxl` 仅用于测试对照。
+
+## WPS / Excel 兼容性
+
+- **批注**：`add_comment` 同时写入 `xl/comments/commentsN.xml` 与 `xl/drawings/vmlDrawingN.vml`（含 `<legacyDrawing>`、`shapeId`、`x:Row`/`x:Column`、显式宽高），WPS 与 Excel 均可显示批注内容。
+- **单元格内嵌图片**：`add_cell_picture` 采用 WPS 原生 `_xlfn.DISPIMG("ID_...",1)` + `xl/cellimages.xml` 五部件链，WPS 中随单元格移动与缩放。
+- **Excel 的限制**：`DISPIMG` 是 WPS 私有函数，Microsoft Excel 不识别，打开时该单元格显示 `=@_xlfn.DISPIMG("ID_...",1)` 或 `#NAME?`，图片不渲染（图片二进制仍保留在包内，不丢失）。若需 Excel 显示图片，请改用 `add_picture`（浮动图片，Excel/WPS 均可见），或在 WPS 中把内嵌图片「切换为浮动图片」后再另存。Excel 365/2024 的「放在单元格中」使用 `xl/metadata.xml` + `xl/richData/`，与 WPS 的 `cellimages.xml` 并不互通。
+- 完整示例见 `examples/demo.py`。
 
 ## 测试
 
