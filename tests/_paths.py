@@ -13,6 +13,7 @@ from typing import Optional
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_THIS_DIR)
+_CODE_ROOT = os.path.dirname(os.path.dirname(_ROOT))
 
 
 def _find_fixture_dir() -> Optional[str]:
@@ -22,6 +23,8 @@ def _find_fixture_dir() -> Optional[str]:
         os.path.join(_ROOT, "..", "testfixtures"),
         os.path.join(_ROOT, "..", "excelgo", "testfixtures"),
         os.path.join(_ROOT, "..", "sheetcore", "testfixtures"),
+        os.path.join(_CODE_ROOT, "Go", "src", "excelgo", "testfixtures"),
+        os.path.join(_CODE_ROOT, "Go", "src", "sheetcore", "testfixtures"),
     ]
     for cand in candidates:
         if cand and os.path.isdir(cand):
