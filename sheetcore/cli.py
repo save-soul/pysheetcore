@@ -47,6 +47,12 @@ USAGE = """sheetcore - 纯 Python 的 Excel 工具（工作表复制/合并/管�
   sheetcore groupcols  <文件.xlsx> <表> <起列> <止列> <级别>
   sheetcore replace    <文件.xlsx> <表> <旧文本> <新文本>
   sheetcore docprops   <文件.xlsx> [--title T] [--author A] [--subject S]
+  sheetcore recalculate <文件.xlsx> [--sheet 表]                 显式公式重算并回写缓存
+  sheetcore chartsvg   <文件.xlsx> <图表序号(1基)> [输出.svg]    导出静态 SVG 预览
+  sheetcore chartsheet <文件.xlsx> <名称> [--type 类型 --values 引用 --title 标题]
+  sheetcore pivot      <文件.xlsx> --source-sheet 表 --source-ref A1:C10 --data 字段 [--rows 字段 --cols 字段]
+  sheetcore devmode    <文件.xlsx> <表> [--device 名 --orientation 1|2 --copies N --paper N]
+  sheetcore csvout     <文件.xlsx> <输出.csv> [--sheet 表]       标准库数据分析导出
 
 copy flags:    --name 指定新表名  --independent 独立媒体副本  --suffix 后缀(默认 _copy)
 merge flags:   --suffix 冲突后缀(默认 _merge)
@@ -296,6 +302,57 @@ def cmd_merge(a):
     print("成功：已合并", len(a.sources), "个源")
 
 
+# ---------- 扩展能力命令 ----------
+
+def cmd_recalculate(a):
+    rep = (sc.recalculate_sheet(a.file, a.sheet) if a.sheet else sc.recalculate(a.file))
+    print(rep)
+    if rep.unsupported:
+        print("不支持的函数:", ", ".join(f"{k}({v})" for k, v in rep.unsupported.items()))
+    if rep.circular:
+        print("循环引用:", ", ".join(rep.circular))
+
+
+def cmd_chartsvg(a):
+    svg = sc.export_chart_svg(a.file, a.index)
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as f:
+            f.write(svg)
+        print("已写出", a.out)
+    else:
+        sys.stdout.write(svg)
+
+
+def cmd_chartsheet(a):
+    name = sc.add_chartsheet(a.file, a.name, sc.ChartOptions(
+        type=a.type, title=a.title,
+        series=[sc.ChartSeries(name=a.title or a.name, values=a.values)]))
+    print("已创建图表工作表:", name)
+
+
+def cmd_pivot(a):
+    split = lambda s: [x.strip() for x in s.split(",") if x.strip()] if s else []
+    sc.add_pivot_table(a.file, sc.PivotOptions(
+        name=a.name, source_sheet=a.source_sheet, source_ref=a.source_ref,
+        dest_sheet=a.dest_sheet, dest_ref=a.dest_ref, subtotal=a.subtotal,
+        row_fields=split(a.rows), col_fields=split(a.cols),
+        data_fields=split(a.data)))
+    print("已创建透视表")
+
+
+def cmd_devmode(a):
+    part = sc.set_devmode(a.file, a.sheet, b"", sc.PrinterOptions(
+        device_name=a.device or "Microsoft Print to PDF",
+        orientation=a.orientation, copies=a.copies, paper_size=a.paper))
+    print("已合成并挂载最小 DEVMODE:", part)
+
+
+def cmd_csvout(a):
+    view = sc.read_table(a.file, a.sheet or "Sheet1")
+    view.to_csv(a.out)
+    print("已写出", a.out, "行数", len(view.rows))
+
+
 # ---------- 命令表 ----------
 # (位置参数, 可选参数, 处理函数)；argparse 允许 flags 出现在位置参数前后。
 
@@ -376,6 +433,31 @@ SPEC = {
                     (["--suffix"], {"default": "_copy"})], cmd_copy),
     "merge":      ([("target", {}), ("sources", {"nargs": "+"})],
                    [(["--suffix"], {"default": "_merge"})], cmd_merge),
+    "recalculate": (POS("file"),
+                   [(["--sheet"], {"default": ""})], cmd_recalculate),
+    "chartsvg":   ([("file", {}), ("index", {"type": int}),
+                    ("out", {"nargs": "?", "default": ""})], [], cmd_chartsvg),
+    "chartsheet": (POS("file", "name"),
+                   [(["--type"], {"default": "barChart"}),
+                    (["--values"], {"default": "Sheet1!$B$2:$B$7"}),
+                    (["--title"], {"default": ""})], cmd_chartsheet),
+    "pivot":      (POS("file"),
+                   [(["--source-sheet"], {"default": ""}),
+                    (["--source-ref"], {"default": ""}),
+                    (["--dest-sheet"], {"default": ""}),
+                    (["--dest-ref"], {"default": "E1"}),
+                    (["--rows"], {"default": ""}),
+                    (["--cols"], {"default": ""}),
+                    (["--data"], {"default": ""}),
+                    (["--name"], {"default": ""}),
+                    (["--subtotal"], {"default": "sum"})], cmd_pivot),
+    "devmode":    (POS("file", "sheet"),
+                   [(["--device"], {"default": ""}),
+                    (["--orientation"], {"type": int, "default": 1}),
+                    (["--copies"], {"type": int, "default": 1}),
+                    (["--paper"], {"type": int, "default": 9})], cmd_devmode),
+    "csvout":     (POS("file", "out"),
+                   [(["--sheet"], {"default": ""})], cmd_csvout),
 }
 
 

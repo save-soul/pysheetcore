@@ -36,7 +36,7 @@ from ._styles import (
     NamedStyleRef, Style,
 )
 
-__version__ = "0.1.1"
+__version__ = "0.3.0"
 __all__ = [
     "Book", "Sheet", "Cell", "Range", "CellType", "SheetCoreError",
     "Style", "FontStyle", "FillStyle", "BorderStyle", "BorderSide",
@@ -321,3 +321,40 @@ SetSheetProps = set_sheet_props
 SetPrinterSettings = set_printer_settings
 GetPrinterSettings = get_printer_settings
 __all__ += [k for k in globals() if (k.startswith("Add") or k.startswith("Protect") or k.startswith("Unprotect")) and k not in __all__]
+
+# ---------- 扩展能力（全部零运行时依赖；pandas 仅可选桥接） ----------
+from ._extra import ChartPlot, TrendlineOptions  # noqa: E402,F401
+from ._chartsheet import add_chartsheet, is_chartsheet  # noqa: E402,F401  — installs Book.add_chartsheet
+from ._calc import RecalcReport, recalculate, recalculate_sheet  # noqa: E402,F401  — installs Book.recalculate*
+from ._devmode import (  # noqa: E402,F401
+    PrinterOptions, new_printer_settings, set_devmode, capture_devmode,
+)
+from ._chart_svg import export_chart_svg, chart_parts  # noqa: E402,F401
+from ._analytics import (  # noqa: E402,F401  — installs Sheet.data
+    DataView, sheet_data, read_table, read_records, group_by, summarize,
+    from_csv, from_pandas,
+)
+from ._pivot import (  # noqa: E402,F401  — installs Book.add_pivot_table / get_pivot_tables
+    PivotOptions, PivotTableInfo, PivotDataField, add_pivot_table, get_pivot_tables,
+)
+
+__all__ += [
+    "ChartPlot", "TrendlineOptions", "add_chartsheet", "is_chartsheet",
+    "RecalcReport", "recalculate", "recalculate_sheet",
+    "PrinterOptions", "new_printer_settings", "set_devmode", "capture_devmode",
+    "export_chart_svg", "chart_parts",
+    "DataView", "sheet_data", "read_table", "read_records", "group_by",
+    "summarize", "from_csv", "from_pandas",
+    "PivotOptions", "PivotTableInfo", "PivotDataField", "add_pivot_table",
+    "get_pivot_tables",
+]
+
+AddChartsheet = add_chartsheet
+AddPivotTable = add_pivot_table
+Recalculate = recalculate
+ExportChartSVG = export_chart_svg
+NewPrinterSettings = new_printer_settings
+GetPivotTables = get_pivot_tables
+__all__ += [k for k in ("AddChartsheet", "AddPivotTable", "Recalculate",
+                        "ExportChartSVG", "NewPrinterSettings", "GetPivotTables")
+            if k not in __all__]

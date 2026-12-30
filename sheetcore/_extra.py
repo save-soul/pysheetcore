@@ -61,6 +61,30 @@ class ChartSeries:
     categories: str = ""
     values: str = ""
     bubble_size: str = ""  # 仅气泡图：<c:bubbleSize> 引用
+    secondary: bool = False  # 绘制在次坐标轴上（双轴/组合图）
+    trendline: Optional["TrendlineOptions"] = None
+
+
+@dataclass
+class TrendlineOptions:
+    """趋势线定义；由 Excel 打开时拟合，本库只写 OOXML 定义、不做计算。"""
+
+    type: str = "linear"
+    order: int = 2       # polynomial 阶数 (2-6)
+    period: int = 2      # movingAverage 周期
+    disp_equation: bool = False
+    disp_rsqr: bool = False
+
+
+@dataclass
+class ChartPlot:
+    """plotArea 内的一个图表组；多个组即组合图，secondary=True 使用次坐标轴。"""
+
+    type: str = ""
+    bar_dir: str = ""
+    grouping: str = ""
+    series: list[ChartSeries] = field(default_factory=list)
+    secondary: bool = False
 
 
 @dataclass
@@ -75,6 +99,65 @@ class ChartOptions:
     height: int = 290
     show_legend: Optional[bool] = None
     legend_pos: str = "r"
+    plots: list[ChartPlot] = field(default_factory=list)
+    data_table: bool = False
+
+
+TRENDLINE_TYPES = {
+    "linear": "linear", "exponential": "exp", "logarithmic": "log",
+    "polynomial": "poly", "power": "power", "movingAverage": "movingAvg",
+    "exp": "exp", "log": "log", "poly": "poly", "movingAvg": "movingAvg",
+}
+
+
+def _validate_trendline(t: TrendlineOptions) -> None:
+    if not t.type:
+        t.type = "linear"
+    if t.type not in TRENDLINE_TYPES:
+        raise SheetCoreError(
+            f"不支持的趋势线类型 {t.type!r}（linear / exponential / logarithmic / "
+            "polynomial / power / movingAverage）")
+    if t.type in ("polynomial", "poly"):
+        if t.order < 2:
+            t.order = 2
+        if t.order > 6:
+            raise SheetCoreError(f"多项式趋势线阶数须在 2-6 之间，得到 {t.order}")
+    if t.type in ("movingAverage", "movingAvg") and t.period < 2:
+        t.period = 2
+
+
+def _default_grouping(chart_type: str) -> str:
+    if chart_type in (CHART_BAR, CHART_BAR_3D):
+        return "clustered"
+    if chart_type in CHART_TYPES_NEED_GROUPING:
+        return "standard"
+    return ""
+
+
+def _normalize_chart_plots(opts: ChartOptions) -> list[ChartPlot]:
+    """统一「显式 plots 组合图」与「传统 series + secondary 双轴」两条路径。"""
+    if opts.plots:
+        out: list[ChartPlot] = []
+        for p in opts.plots:
+            typ = p.type or opts.type
+            grouping = p.grouping or opts.grouping
+            if typ in CHART_TYPES_NEED_GROUPING and not grouping:
+                grouping = _default_grouping(typ)
+            out.append(ChartPlot(
+                type=typ, bar_dir=p.bar_dir or opts.bar_dir,
+                grouping=grouping, series=p.series, secondary=p.secondary))
+        return out
+    primary = [se for se in opts.series if not se.secondary]
+    secondary = [se for se in opts.series if se.secondary]
+    out = []
+    if primary:
+        out.append(ChartPlot(type=opts.type, bar_dir=opts.bar_dir,
+                             grouping=opts.grouping, series=primary))
+    if secondary:
+        out.append(ChartPlot(type=opts.type, bar_dir=opts.bar_dir,
+                             grouping=opts.grouping, series=secondary,
+                             secondary=True))
+    return out
 
 
 def _validate_chart_options(opts: ChartOptions) -> None:
@@ -100,18 +183,103 @@ def _validate_chart_options(opts: ChartOptions) -> None:
         opts.anchor = "E2"
     if not new_cell_ref(opts.anchor):
         raise SheetCoreError(f"无效的锚点单元格: {opts.anchor!r}")
-    if not opts.series:
+    total = 0
+    for plot in _normalize_chart_plots(opts):
+        if plot.type not in VALID_CHART_TYPES:
+            raise SheetCoreError(f"不支持的图表类型 {plot.type!r}")
+        for se in plot.series:
+            total += 1
+            if not se.values:
+                raise SheetCoreError(f"第 {total} 个系列缺少 Values")
+            if not se.name and not se.name_ref:
+                raise SheetCoreError(f"第 {total} 个系列缺少名称")
+            if se.trendline is not None:
+                _validate_trendline(se.trendline)
+    if total == 0:
         raise SheetCoreError("至少需要一个数据系列")
-    for i, se in enumerate(opts.series):
-        if not se.values:
-            raise SheetCoreError(f"第 {i + 1} 个系列缺少 Values")
-        if not se.name and not se.name_ref:
-            raise SheetCoreError(f"第 {i + 1} 个系列缺少名称")
     if opts.legend_pos not in ("r", "l", "t", "b", "tr"):
         raise SheetCoreError(f"无效的图例位置 {opts.legend_pos!r}")
 
 
+def _build_trendline(t: Optional[TrendlineOptions]) -> str:
+    if t is None:
+        return ""
+    typ = TRENDLINE_TYPES.get(t.type, "linear")
+    out = ['<c:trendline><c:name/>',
+           '<c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="000000"/>'
+           '</a:solidFill></a:ln></c:spPr>',
+           f'<c:trendlineType val="{typ}"/>']
+    if typ == "poly":
+        out.append(f'<c:order val="{t.order}"/>')
+    if typ == "movingAvg":
+        out.append(f'<c:period val="{t.period}"/>')
+    if t.disp_equation:
+        out.append('<c:dispEq val="1"/>')
+    if t.disp_rsqr:
+        out.append('<c:dispRSqr val="1"/>')
+    out.append("</c:trendline>")
+    return "".join(out)
+
+
+def _build_chart_group(plot: ChartPlot, ax_ids: bool, index: list[int]) -> str:
+    out = [f"<c:{plot.type}>"]
+    if plot.type in (CHART_BAR, CHART_BAR_3D):
+        out.append(f'<c:barDir val="{safe_attr(plot.bar_dir)}"/>')
+    if plot.type in CHART_TYPES_NEED_GROUPING and plot.grouping:
+        out.append(f'<c:grouping val="{safe_attr(plot.grouping)}"/>')
+    if plot.type in (CHART_SCATTER, CHART_BUBBLE):
+        out.append('<c:varyColors val="0"/>')
+    if plot.type == CHART_SCATTER:
+        out.append('<c:scatterStyle val="lineMarker"/>')
+    if plot.type == CHART_BUBBLE:
+        out.append('<c:bubbleScale val="100"/>')
+    for se in plot.series:
+        i = index[0]
+        index[0] = i + 1
+        out.append("<c:ser>")
+        out.append(f'<c:idx val="{i}"/><c:order val="{i}"/>')
+        if se.name_ref:
+            out.append(f"<c:tx><c:strRef><c:f>{safe_text(se.name_ref)}</c:f></c:strRef></c:tx>")
+        elif se.name:
+            out.append(f"<c:tx><c:v>{safe_text(se.name)}</c:v></c:tx>")
+        # trendline 在 CT_*Ser 中位于 cat/val 之前，顺序写错会让 Excel 判图表无效
+        out.append(_build_trendline(se.trendline))
+        if plot.type in (CHART_SCATTER, CHART_BUBBLE):
+            # 散点/气泡图必须用 xVal/yVal（CT_NumDataSource），
+            # 用分类图的 cat/val 会导致 Excel 判定图表无效。
+            if se.categories:
+                out.append(f"<c:xVal><c:numRef><c:f>{safe_text(se.categories)}</c:f></c:numRef></c:xVal>")
+            out.append(f"<c:yVal><c:numRef><c:f>{safe_text(se.values)}</c:f></c:numRef></c:yVal>")
+            if plot.type == CHART_BUBBLE and se.bubble_size:
+                out.append(f"<c:bubbleSize><c:numRef><c:f>{safe_text(se.bubble_size)}</c:f></c:numRef></c:bubbleSize>")
+        else:
+            if se.categories:
+                out.append(f"<c:cat><c:strRef><c:f>{safe_text(se.categories)}</c:f></c:strRef></c:cat>")
+            out.append(f"<c:val><c:numRef><c:f>{safe_text(se.values)}</c:f></c:numRef></c:val>")
+        out.append("</c:ser>")
+    if ax_ids:
+        cat_id, val_id = (3, 4) if plot.secondary else (1, 2)
+        out.append(f'<c:axId val="{cat_id}"/><c:axId val="{val_id}"/>')
+    out.append(f"</c:{plot.type}>")
+    return "".join(out)
+
+
+def _build_chart_axes(secondary: bool) -> str:
+    def axis(aid: int, cross: int, tag: str, pos: str, crosses: str, deleted: str) -> str:
+        return (f"<c:{tag}><c:axId val=\"{aid}\"/>"
+                '<c:scaling><c:orientation val="minMax"/></c:scaling>'
+                f'<c:delete val="{deleted}"/><c:axPos val="{pos}"/>'
+                f'<c:crossAx val="{cross}"/><c:crosses val="{crosses}"/></c:{tag}>')
+    out = [axis(1, 2, "catAx", "b", "autoZero", "0"),
+           axis(2, 1, "valAx", "l", "autoZero", "0")]
+    if secondary:
+        out.append(axis(3, 4, "catAx", "b", "autoZero", "1"))
+        out.append(axis(4, 3, "valAx", "r", "max", "0"))
+    return "".join(out)
+
+
 def _build_chart_xml(opts: ChartOptions) -> str:
+    """单组且无次轴/数据表时输出与旧版字节一致，只有高级特性才追加 axId 与坐标轴。"""
     out = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
         f'<c:chartSpace xmlns:c="{NS_CHART}" xmlns:a="{NS_A}" xmlns:r="{NS_REL_DOC}">',
@@ -129,41 +297,19 @@ def _build_chart_xml(opts: ChartOptions) -> str:
     show = True if opts.show_legend is None else opts.show_legend
     if show:
         out.append(f'<c:legend><c:legendPos val="{safe_attr(opts.legend_pos)}"/><c:overlay val="0"/></c:legend>')
+    plots = _normalize_chart_plots(opts)
+    secondary = any(p.secondary for p in plots)
+    advanced = secondary or len(plots) > 1 or opts.data_table
     out.append("<c:plotArea><c:layout/>")
-    out.append(f"<c:{opts.type}>")
-    if opts.type in (CHART_BAR, CHART_BAR_3D):
-        out.append(f'<c:barDir val="{safe_attr(opts.bar_dir)}"/>')
-    if opts.type in CHART_TYPES_NEED_GROUPING:
-        out.append(f'<c:grouping val="{safe_attr(opts.grouping)}"/>')
-    if opts.type in (CHART_SCATTER, CHART_BUBBLE):
-        out.append('<c:varyColors val="0"/>')
-    if opts.type == CHART_SCATTER:
-        out.append('<c:scatterStyle val="lineMarker"/>')
-    if opts.type == CHART_BUBBLE:
-        out.append('<c:bubbleScale val="100"/>')
-    for i, se in enumerate(opts.series):
-        out.append("<c:ser>")
-        out.append(f'<c:idx val="{i}"/><c:order val="{i}"/>')
-        if se.name_ref:
-            out.append(f"<c:tx><c:strRef><c:f>{safe_text(se.name_ref)}</c:f></c:strRef></c:tx>")
-        elif se.name:
-            out.append(f"<c:tx><c:v>{safe_text(se.name)}</c:v></c:tx>")
-        if opts.type in (CHART_SCATTER, CHART_BUBBLE):
-            # 散点/气泡图必须用 xVal/yVal（CT_NumDataSource），
-            # 用分类图的 cat/val 会导致 Excel 判定图表无效。
-            if se.categories:
-                out.append(f"<c:xVal><c:numRef><c:f>{safe_text(se.categories)}</c:f></c:numRef></c:xVal>")
-            if se.values:
-                out.append(f"<c:yVal><c:numRef><c:f>{safe_text(se.values)}</c:f></c:numRef></c:yVal>")
-            if opts.type == CHART_BUBBLE and se.bubble_size:
-                out.append(f"<c:bubbleSize><c:numRef><c:f>{safe_text(se.bubble_size)}</c:f></c:numRef></c:bubbleSize>")
-        else:
-            if se.categories:
-                out.append(f"<c:cat><c:strRef><c:f>{safe_text(se.categories)}</c:f></c:strRef></c:cat>")
-            out.append(f"<c:val><c:numRef><c:f>{safe_text(se.values)}</c:f></c:numRef></c:val>")
-        out.append("</c:ser>")
-    out.append(f"</c:{opts.type}></c:plotArea>")
-    out.append('<c:plotVisOnly val="1"/></c:chart></c:chartSpace>')
+    index = [0]
+    for plot in plots:
+        out.append(_build_chart_group(plot, advanced, index))
+    if advanced:
+        out.append(_build_chart_axes(secondary))
+    if opts.data_table:
+        out.append('<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="1"/>'
+                   '<c:showOutline val="1"/><c:showKeys val="1"/></c:dTable>')
+    out.append('</c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>')
     return "".join(out)
 
 

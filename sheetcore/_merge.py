@@ -180,6 +180,9 @@ _CT_BY_PREFIX = (
     ("xl/comments", "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"),
     ("xl/tables/table", "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"),
     ("xl/charts/chart", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"),
+    ("xl/pivotTables/pivotTable", "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"),
+    ("xl/pivotCache/pivotCacheDefinition", "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"),
+    ("xl/pivotCache/pivotCacheRecords", "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml"),
 )
 
 
@@ -377,6 +380,9 @@ def copy_sheet_in_book(book: Book, sheet_ref: object, new_name: str = "", opts: 
         text_of(book.files, "[Content_Types].xml"), "/" + new_part, CT_WORKSHEET
     ))
     _clone_print_areas(book.files, book.files, src_name, src_index, new_name, len(sheet_infos(wb_xml)))
+    # 透视表 cacheId 是工作簿级唯一约束，字节级搬运后必须重映射
+    from ._pivot import remap_pivot_tables_for_sheet
+    remap_pivot_tables_for_sheet(book.files, new_part)
     book.sst._sync()
     return new_name
 
@@ -471,6 +477,8 @@ def copy_sheet_across_books(
         text_of(dst.files, "[Content_Types].xml"), "/" + new_part, CT_WORKSHEET
     ))
     _clone_print_areas(src.files, dst.files, src_name, src_index, new_name, len(sheet_infos(dst_wb)))
+    from ._pivot import remap_pivot_tables_for_sheet
+    remap_pivot_tables_for_sheet(dst.files, new_part)
     dst.sst._sync()
     return new_name
 

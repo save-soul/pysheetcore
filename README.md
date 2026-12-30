@@ -1,5 +1,7 @@
 # pysheetcore
 
+> ⚠️ **重要声明**：本库由 **AI 编写**。项目已做若干自动化测试（单元测试、OOXML 结构回归、与 Go 版及 openpyxl 的对照测试等），但测试覆盖仍有限，不能替代针对真实业务数据的验证。**请充分测试后再使用，不建议直接用于生产环境。**
+
 Python 版 [`sheetcore`](https://pypi.org/project/sheetcore/)：保真编辑 `.xlsx` 的 OOXML 工具库，纯 Python 标准库实现，无需安装 Excel / WPS，也不依赖 `openpyxl` 运行。
 
 与 Go 版 [`save-soul/sheetcore`](https://github.com/save-soul/sheetcore) 同宗：以「XML 文本片段级编辑」替代整表重建，保留原有命名空间前缀、打印设置、条件格式、WPS 单元格内嵌图片（`_xlfn.DISPIMG` + `xl/cellimages.xml`）与 VML 批注等扩展内容。本仓库为 Python 实现的独立源码仓库。
@@ -49,6 +51,42 @@ b.save()
 | 流式读写 | `stream_writer`, `new_stream_writer`, `StreamWriter`, `stream_rows`, `open_reader`, `StreamReader`, `time_cell` |
 
 同时提供 Go 风格 CamelCase 别名（`Open`, `SetCellValue`, `InsertRows`, `CopySheet`, ...），便于从 Go 版迁移。
+
+## 扩展能力（公式重算 / 数据分析 / 透视表 / 图表 / 可视化 / DEVMODE）
+
+| 类别 | API |
+|---|---|
+| 公式重算 | `recalculate`, `recalculate_sheet`, `Book.recalculate`, `Book.recalculate_sheet`, `RecalcReport` |
+| 数据分析 | `Sheet.data`, `DataView`, `read_table`, `read_records`, `group_by`, `summarize`, `from_csv`, `from_pandas`（pandas 可选） |
+| 数据透视表 | `add_pivot_table`, `get_pivot_tables`, `Book.add_pivot_table`, `Book.get_pivot_tables`, `PivotOptions`, `PivotTableInfo` |
+| 图表工作表 / 高级图表 | `add_chartsheet`, `is_chartsheet`, `ChartPlot`, `TrendlineOptions`, `ChartOptions.plots`, `ChartOptions.data_table`, `ChartSeries.secondary`, `ChartSeries.trendline` |
+| 静态可视化 | `export_chart_svg`, `chart_parts` |
+| DEVMODE | `new_printer_settings`, `set_devmode`, `capture_devmode`（Windows）, `PrinterOptions` |
+
+```python
+import sheetcore as sc
+
+# 公式重算：显式调用，回写 <v> 缓存值
+report = sc.recalculate("wb.xlsx")
+print(report, report.unsupported)
+
+# 数据分析（纯标准库，无需 openpyxl / pandas）
+view = sc.read_table("data.xlsx")
+print(view.group_by("地区", {"金额": "sum"}))
+view.to_csv("out.csv")
+
+# 图表工作表 + 静态 SVG 预览
+b = sc.open_workbook("wb.xlsx")
+b.add_chartsheet("图表", sc.ChartOptions(type=sc.CHART_BAR, series=[
+    sc.ChartSeries(name="产值", values="Sheet1!$B$2:$B$7")]))
+b.save()
+print(sc.export_chart_svg("wb.xlsx"))
+```
+
+**边界说明**：`recalculate` 是确定性函数子集求值器（50+ 常用函数），遇到不支持的函数或循环引用时
+保留原缓存并给出覆盖率报告，不是 Excel 全语义引擎；`export_chart_svg` 输出静态 SVG，交互式图表
+仍属前端显示层；`new_printer_settings` 合成不含驱动私有段的最小 DEVMODE，完整 blob 需在 Windows
+上用 `capture_devmode` 从驱动抓取；透视表结果单元格由 Excel/WPS 打开时刷新。
 
 ## 设计要点
 
